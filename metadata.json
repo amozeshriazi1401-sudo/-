@@ -1,0 +1,6 @@
+{
+  "name": "ثبت خواب",
+  "description": "اپلیکیشن کاملاً آفلاین و فارسی برای ردیابی خودکار خواب، تحلیل استفاده از گوشی و نمودارهای هفتگی",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
