@@ -20,10 +20,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.Bedtime
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.Icon
@@ -60,6 +62,7 @@ import com.example.ui.SleepViewModel
 import com.example.ui.components.SleepEditorSheet
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.TodaySleepScreen
+import com.example.ui.screens.VerticalTimelineScreen
 import com.example.ui.screens.WeeklyStatsScreen
 import com.example.ui.theme.DeepNavySurface
 import com.example.ui.theme.MidnightNavy
@@ -72,6 +75,7 @@ import com.example.ui.theme.TextSecondary
 import com.example.ui.theme.SabteKhabTheme
 
 private const val ROUTE_TODAY = "today"
+private const val ROUTE_TIMELINE = "timeline"
 private const val ROUTE_WEEKLY_STATS = "weekly_stats"
 private const val ROUTE_SETTINGS = "settings"
 
@@ -163,6 +167,13 @@ fun SabteKhabApp(
                 selectedIcon = Icons.Rounded.Bedtime,
                 unselectedIcon = Icons.Outlined.Bedtime,
                 testTag = "tab_today"
+            ),
+            NavTab(
+                route = ROUTE_TIMELINE,
+                label = "تایم‌لاین",
+                selectedIcon = Icons.Rounded.History,
+                unselectedIcon = Icons.Outlined.History,
+                testTag = "tab_timeline"
             ),
             NavTab(
                 route = ROUTE_WEEKLY_STATS,
@@ -274,7 +285,30 @@ fun SabteKhabApp(
                     onDismissSuggestion = viewModel::dismissSuggestion,
                     onAddSleep = viewModel::openNewSleepEditor,
                     onEditSession = viewModel::openEditSession,
-                    onDeleteSession = viewModel::deleteSession
+                    onDeleteSession = viewModel::deleteSession,
+                    onOpenVerticalTimeline = {
+                        navController.navigate(ROUTE_TIMELINE) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
+                )
+            }
+
+            composable(ROUTE_TIMELINE) {
+                VerticalTimelineScreen(
+                    state = state,
+                    onPreviousDay = viewModel::previousDay,
+                    onNextDay = viewModel::nextDay,
+                    onGoToday = { viewModel.selectDayOffset(0) },
+                    onRefreshUsage = viewModel::refreshUsage,
+                    onGrantUsagePermission = openUsageSettings,
+                    onToggleAscending = viewModel::setTimelineAscending,
+                    onToggleIncludeSleep = viewModel::setTimelineIncludeSleep,
+                    onQuickConfirmSuggestion = viewModel::quickConfirmSuggestion
                 )
             }
 

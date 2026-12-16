@@ -15,6 +15,7 @@ import com.example.data.local.SleepSettings
 import com.example.data.local.SleepType
 import com.example.data.usage.DailyUsageSnapshot
 import com.example.data.usage.DetectedSleepSuggestion
+import com.example.data.usage.HourlyTimelineGroup
 import com.example.data.usage.UsageTrackerRepository
 import com.example.util.DailySleepSummary
 import com.example.util.DayBarPoint
@@ -67,6 +68,9 @@ data class SleepUiState(
     ),
     val weeklyBars: List<DayBarPoint> = emptyList(),
     val weeklyStats: WeeklyStatsSummary = WeeklyStatsSummary(0L, 0, null, 0),
+    val hourlyTimeline: List<HourlyTimelineGroup> = emptyList(),
+    val timelineAscending: Boolean = true,
+    val timelineIncludeSleep: Boolean = true,
     val isLoadingUsage: Boolean = false,
     val editorState: SleepEditorState? = null,
     val statusMessage: String? = null
@@ -86,12 +90,15 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
 
     private val selectedDayOffsetFlow = MutableStateFlow(0)
     private val refreshTriggerFlow = MutableStateFlow(0)
+    private val timelineAscendingFlow = MutableStateFlow(true)
+    private val timelineIncludeSleepFlow = MutableStateFlow(true)
     private val usageSnapshotFlow = MutableStateFlow(
         DailyUsageSnapshot(
             hasPermission = repository.hasUsagePermission(),
             activeBlocks = emptyList(),
             suggestedSleeps = emptyList(),
             appUsages = emptyList(),
+            appSessions = emptyList(),
             totalScreenOnMillis = 0L
         )
     )
@@ -109,14 +116,30 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
         Quad(offset, sessions, dismissed, settings)
     }
 
+    private val timelinePrefsFlow = combine(
+        timelineAscendingFlow,
+        timelineIncludeSleepFlow
+    ) { asc, includeSleep -> asc to includeSleep }
+
     val uiState: StateFlow<SleepUiState> = combine(
         baseDataFlow,
         usageSnapshotFlow,
+        timelinePrefsFlow,
         isLoadingUsageFlow,
         editorStateFlow,
         statusMessageFlow
-    ) { base, usage, loadingUsage, editor, statusMsg ->
+    ) { args ->
+        @Suppress("UNCHECKED_CAST")
+        val base = args[0] as Quad<Int, List<SleepSessionEntity>, List<DismissedSuggestionEntity>, SleepSettings>
+        val usage = args[1] as DailyUsageSnapshot
+        @Suppress("UNCHECKED_CAST")
+        val timelinePrefs = args[2] as Pair<Boolean, Boolean>
+        val loadingUsage = args[3] as Boolean
+        val editor = args[4] as SleepEditorState?
+        val statusMsg = args[5] as String?
+
         val (offset, sessions, _, settings) = base
+        val (ascending, includeSleep) = timelinePrefs
         val bounds = JalaliCalendar.getDayBoundsForOffset(offset)
         val dailySummary = SleepScoreCalculator.calculateDailySummary(
             dayBounds = bounds,
@@ -160,6 +183,20 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             else -> "${JalaliCalendar.formatIntFa(-offset)} روز پیش"
         }
 
+        val rawGroups = UsageTrackerRepository.buildHourlyVerticalTimeline(
+            dayStartMillis = bounds.startMillis,
+            dayEndMillis = bounds.endMillis,
+            appSessions = usage.appSessions,
+            timelineSleeps = timelineSleeps,
+            suggestedSleeps = usage.suggestedSleeps,
+            includeSleepBlocks = includeSleep
+        )
+        val orderedGroups = if (ascending) {
+            rawGroups
+        } else {
+            rawGroups.reversed().map { g -> g.copy(items = g.items.reversed()) }
+        }
+
         SleepUiState(
             selectedDayOffset = offset,
             dayBounds = bounds,
@@ -177,6 +214,9 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
                 averageScore = avgScore,
                 totalNapsCount = totalNaps
             ),
+            hourlyTimeline = orderedGroups,
+            timelineAscending = ascending,
+            timelineIncludeSleep = includeSleep,
             isLoadingUsage = loadingUsage,
             editorState = editor,
             statusMessage = statusMsg
@@ -211,6 +251,14 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
 
     fun refreshUsage() {
         refreshTriggerFlow.value += 1
+    }
+
+    fun setTimelineAscending(ascending: Boolean) {
+        timelineAscendingFlow.value = ascending
+    }
+
+    fun setTimelineIncludeSleep(includeSleep: Boolean) {
+        timelineIncludeSleepFlow.value = includeSleep
     }
 
     private suspend fun refreshUsageInternal(

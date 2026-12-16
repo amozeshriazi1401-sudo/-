@@ -54,6 +54,7 @@ class UsageTrackerRepository(private val context: Context) {
                 activeBlocks = emptyList(),
                 suggestedSleeps = emptyList(),
                 appUsages = emptyList(),
+                appSessions = emptyList(),
                 totalScreenOnMillis = 0L
             )
         }
@@ -65,6 +66,7 @@ class UsageTrackerRepository(private val context: Context) {
                 activeBlocks = emptyList(),
                 suggestedSleeps = emptyList(),
                 appUsages = emptyList(),
+                appSessions = emptyList(),
                 totalScreenOnMillis = 0L
             )
         }
@@ -75,6 +77,7 @@ class UsageTrackerRepository(private val context: Context) {
                 activeBlocks = emptyList(),
                 suggestedSleeps = emptyList(),
                 appUsages = emptyList(),
+                appSessions = emptyList(),
                 totalScreenOnMillis = 0L
             )
 
@@ -102,6 +105,7 @@ class UsageTrackerRepository(private val context: Context) {
                 activeBlocks = emptyList(),
                 suggestedSleeps = emptyList(),
                 appUsages = emptyList(),
+                appSessions = emptyList(),
                 totalScreenOnMillis = 0L
             )
         }
@@ -131,14 +135,19 @@ class UsageTrackerRepository(private val context: Context) {
         }
 
         val totalScreenOnMillis = dayActiveBlocks.sumOf { it.endMillis - it.startMillis }
+        val metadataCache = mutableMapOf<String, Pair<String, Drawable?>>()
+
+        fun getCachedMeta(pkg: String): Pair<String, Drawable?> {
+            return metadataCache.getOrPut(pkg) { resolveAppMetadata(pkg) }
+        }
 
         val appSummaries = parsed.appDurationsMillis
-            .filter { (_, duration) -> duration >= 15_000L } // Ignore sub-15s transient flashes
+            .filter { (_, duration) -> duration >= 15_000L }
             .entries
             .sortedByDescending { it.value }
             .take(15)
             .map { (pkg, duration) ->
-                val info = resolveAppMetadata(pkg)
+                val info = getCachedMeta(pkg)
                 AppUsageSummary(
                     packageName = pkg,
                     appName = info.first,
@@ -146,6 +155,18 @@ class UsageTrackerRepository(private val context: Context) {
                     appIcon = info.second
                 )
             }
+
+        val appSessions = parsed.appSessions.mapIndexed { idx, raw ->
+            val info = getCachedMeta(raw.packageName)
+            AppUsageSession(
+                id = "${raw.packageName}_${raw.start}_${idx}",
+                packageName = raw.packageName,
+                appName = info.first,
+                startMillis = raw.start,
+                endMillis = raw.end,
+                appIcon = info.second
+            )
+        }
 
         val suggestions = if (autoDetectEnabled) {
             detectSleepSuggestions(
@@ -166,6 +187,7 @@ class UsageTrackerRepository(private val context: Context) {
             activeBlocks = dayActiveBlocks,
             suggestedSleeps = suggestions,
             appUsages = appSummaries,
+            appSessions = appSessions,
             totalScreenOnMillis = totalScreenOnMillis
         )
     }
@@ -177,6 +199,7 @@ class UsageTrackerRepository(private val context: Context) {
         dayEndMillis: Long
     ): ParsedUsageTimeline {
         val rawScreenIntervals = mutableListOf<MutableInterval>()
+        val rawAppSessions = mutableListOf<RawAppSession>()
         val appDurations = mutableMapOf<String, Long>()
 
         var isScreenOn = false
@@ -189,7 +212,16 @@ class UsageTrackerRepository(private val context: Context) {
             val s = max(foregroundAppStart, dayStartMillis)
             val e = min(atMillis, dayEndMillis)
             if (e > s) {
-                appDurations[pkg] = (appDurations[pkg] ?: 0L) + (e - s)
+                val duration = e - s
+                appDurations[pkg] = (appDurations[pkg] ?: 0L) + duration
+                if (duration >= 1_000L) {
+                    val prev = rawAppSessions.lastOrNull()
+                    if (prev != null && prev.packageName == pkg && (s - prev.end) <= 5_000L) {
+                        rawAppSessions[rawAppSessions.lastIndex] = prev.copy(end = max(prev.end, e))
+                    } else {
+                        rawAppSessions.add(RawAppSession(pkg, s, e))
+                    }
+                }
             }
             currentForegroundPkg = null
         }
@@ -259,7 +291,11 @@ class UsageTrackerRepository(private val context: Context) {
             }
         }
 
-        return ParsedUsageTimeline(screenBlocks = merged, appDurationsMillis = appDurations)
+        return ParsedUsageTimeline(
+            screenBlocks = merged,
+            appDurationsMillis = appDurations,
+            appSessions = rawAppSessions
+        )
     }
 
     private fun detectSleepSuggestions(
@@ -294,13 +330,10 @@ class UsageTrackerRepository(private val context: Context) {
             val duration = gapEnd - gapStart
             if (duration < thresholdMillis) return@mapNotNull null
 
-            // Attribute suggestion to this day if its end (wake-up) falls inside [dayStartMillis, dayEndMillis]
-            // or if its midpoint is inside this day when still ongoing.
             val belongsToDay = (gapEnd in (dayStartMillis + 1)..dayEndMillis) ||
                 (gapStart in dayStartMillis until dayEndMillis && (gapEnd - gapStart) >= thresholdMillis)
             if (!belongsToDay) return@mapNotNull null
 
-            // Skip if overlaps significantly (> 20 minutes or > 30%) with confirmed sleep
             val overlapsConfirmed = confirmedSleeps.any { confirmed ->
                 val overlapStart = max(gapStart, confirmed.startMillis)
                 val overlapEnd = min(gapEnd, confirmed.endMillis)
@@ -359,9 +392,16 @@ class UsageTrackerRepository(private val context: Context) {
         val packageName: String?
     )
 
+    private data class RawAppSession(
+        val packageName: String,
+        val start: Long,
+        val end: Long
+    )
+
     private data class ParsedUsageTimeline(
         val screenBlocks: List<UsageTimelineBlock>,
-        val appDurationsMillis: Map<String, Long>
+        val appDurationsMillis: Map<String, Long>,
+        val appSessions: List<RawAppSession>
     )
 
     companion object {
@@ -376,6 +416,99 @@ class UsageTrackerRepository(private val context: Context) {
             val sMin = startMillis / 60_000L
             val eMin = endMillis / 60_000L
             return "${sMin}_${eMin}"
+        }
+
+        /**
+         * Groups chronological [appSessions], confirmed [timelineSleeps], and [suggestedSleeps]
+         * by hour of the day (00:00 -> 23:59) in ascending chronological order.
+         */
+        fun buildHourlyVerticalTimeline(
+            dayStartMillis: Long,
+            dayEndMillis: Long,
+            appSessions: List<AppUsageSession>,
+            timelineSleeps: List<SleepSessionEntity>,
+            suggestedSleeps: List<DetectedSleepSuggestion>,
+            includeSleepBlocks: Boolean = true,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): List<HourlyTimelineGroup> {
+            val groupedAppItems = mutableListOf<VerticalTimelineItem>()
+
+            // Collapse bursts of 2+ consecutive short (< 20s) app sessions within 60s into QuickLooksGroup
+            val quickBuffer = mutableListOf<AppUsageSession>()
+            fun flushQuickBuffer() {
+                if (quickBuffer.isEmpty()) return
+                if (quickBuffer.size == 1) {
+                    groupedAppItems.add(VerticalTimelineItem.SingleApp(quickBuffer.first()))
+                } else {
+                    val first = quickBuffer.first()
+                    groupedAppItems.add(
+                        VerticalTimelineItem.QuickLooksGroup(
+                            key = "ql_${first.id}_${quickBuffer.size}",
+                            sessions = quickBuffer.toList()
+                        )
+                    )
+                }
+                quickBuffer.clear()
+            }
+
+            for (session in appSessions.sortedBy { it.startMillis }) {
+                if (session.durationMillis < 20_000L) {
+                    val prev = quickBuffer.lastOrNull()
+                    if (prev == null || (session.startMillis - prev.endMillis) <= 60_000L) {
+                        quickBuffer.add(session)
+                    } else {
+                        flushQuickBuffer()
+                        quickBuffer.add(session)
+                    }
+                } else {
+                    flushQuickBuffer()
+                    groupedAppItems.add(VerticalTimelineItem.SingleApp(session))
+                }
+            }
+            flushQuickBuffer()
+
+            val allItems = mutableListOf<VerticalTimelineItem>()
+            allItems.addAll(groupedAppItems)
+
+            if (includeSleepBlocks) {
+                for (sleep in timelineSleeps) {
+                    val s = max(sleep.startMillis, dayStartMillis)
+                    val e = min(sleep.endMillis, dayEndMillis)
+                    if (e > s) {
+                        allItems.add(VerticalTimelineItem.SleepBlock(sleep, s, e))
+                    }
+                }
+                for (sug in suggestedSleeps) {
+                    val s = max(sug.startMillis, dayStartMillis)
+                    val e = min(sug.endMillis, dayEndMillis)
+                    if (e > s) {
+                        allItems.add(VerticalTimelineItem.SuggestedSleepBlock(sug, s, e))
+                    }
+                }
+            }
+
+            // Bucket by hour of day (0..23) in chronological order 00:00 -> 23:59
+            val byHour = sortedMapOf<Int, MutableList<VerticalTimelineItem>>()
+            for (item in allItems.sortedBy { it.startMillis }) {
+                val hour = JalaliCalendar.getHourOfDay(item.startMillis, timeZone).coerceIn(0, 23)
+                byHour.getOrPut(hour) { mutableListOf() }.add(item)
+            }
+
+            return byHour.entries.map { (hour, items) ->
+                val hourAppMillis = items.sumOf { item ->
+                    when (item) {
+                        is VerticalTimelineItem.SingleApp -> item.session.durationMillis
+                        is VerticalTimelineItem.QuickLooksGroup -> item.totalDurationMillis
+                        is VerticalTimelineItem.SleepBlock,
+                        is VerticalTimelineItem.SuggestedSleepBlock -> 0L
+                    }
+                }
+                HourlyTimelineGroup(
+                    hour = hour,
+                    totalAppUsageMillis = hourAppMillis,
+                    items = items.sortedBy { it.startMillis }
+                )
+            }
         }
     }
 }

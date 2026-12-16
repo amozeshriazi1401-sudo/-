@@ -31,6 +31,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -265,6 +266,7 @@ fun AppUsageSectionCard(
     appUsages: List<AppUsageSummary>,
     totalScreenOnMillis: Long,
     hasPermission: Boolean,
+    onOpenVerticalTimeline: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -345,6 +347,23 @@ fun AppUsageSectionCard(
                             isTop = index < 2
                         )
                     }
+                }
+            }
+
+            if (onOpenVerticalTimeline != null) {
+                Spacer(modifier = Modifier.height(14.dp))
+                OutlinedButton(
+                    onClick = onOpenVerticalTimeline,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("open_vertical_timeline_button")
+                ) {
+                    Text(
+                        text = "مشاهده تایم‌لاین عمودی ساعتی (۰۰:۰۰ تا ۲۳:۵۹)",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = TealCyan
+                    )
                 }
             }
         }

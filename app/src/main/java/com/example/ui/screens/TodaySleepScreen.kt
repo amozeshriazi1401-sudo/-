@@ -64,6 +64,7 @@ fun TodaySleepScreen(
     onAddSleep: (SleepType) -> Unit,
     onEditSession: (SleepSessionEntity) -> Unit,
     onDeleteSession: (Long) -> Unit,
+    onOpenVerticalTimeline: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -216,7 +217,8 @@ fun TodaySleepScreen(
                 AppUsageSectionCard(
                     appUsages = state.usageSnapshot.appUsages,
                     totalScreenOnMillis = state.usageSnapshot.totalScreenOnMillis,
-                    hasPermission = state.usageSnapshot.hasPermission
+                    hasPermission = state.usageSnapshot.hasPermission,
+                    onOpenVerticalTimeline = onOpenVerticalTimeline
                 )
             }
         }

@@ -214,6 +214,20 @@ object JalaliCalendar {
         return "${toPersianDigits(hours.toString())}س ${pad2Fa(mins.toInt())}د"
     }
 
+    fun formatCompactDurationFa(durationMillis: Long): String {
+        val totalSeconds = (durationMillis / 1000L).coerceAtLeast(1L)
+        val hours = totalSeconds / 3600L
+        val minutes = (totalSeconds % 3600L) / 60L
+        val seconds = totalSeconds % 60L
+        return when {
+            hours > 0L -> "${formatIntFa(hours.toInt())}س ${pad2Fa(minutes.toInt())}د"
+            minutes >= 5L -> "${formatIntFa(minutes.toInt())} دقیقه"
+            minutes > 0L && seconds > 0L -> "${formatIntFa(minutes.toInt())}د ${formatIntFa(seconds.toInt())}ث"
+            minutes > 0L -> "${formatIntFa(minutes.toInt())} دقیقه"
+            else -> "${formatIntFa(seconds.toInt())} ثانیه"
+        }
+    }
+
     fun millisFromDayAndTime(dayStartMillis: Long, hour: Int, minute: Int, timeZone: TimeZone = TimeZone.getDefault()): Long {
         val cal = Calendar.getInstance(timeZone).apply {
             timeInMillis = dayStartMillis
@@ -228,5 +242,10 @@ object JalaliCalendar {
     fun getHourAndMinute(millis: Long, timeZone: TimeZone = TimeZone.getDefault()): Pair<Int, Int> {
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = millis }
         return cal.get(Calendar.HOUR_OF_DAY) to cal.get(Calendar.MINUTE)
+    }
+
+    fun getHourOfDay(millis: Long, timeZone: TimeZone = TimeZone.getDefault()): Int {
+        val cal = Calendar.getInstance(timeZone).apply { timeInMillis = millis }
+        return cal.get(Calendar.HOUR_OF_DAY)
     }
 }
