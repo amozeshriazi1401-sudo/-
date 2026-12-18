@@ -32,7 +32,10 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -49,6 +52,7 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 import com.example.util.DayBarPoint
 import com.example.util.JalaliCalendar
+import com.example.util.ReportPeriod
 import kotlin.math.max
 
 @Composable
@@ -57,15 +61,23 @@ fun WeeklyBarChartCard(
     sleepGoalMinutes: Int,
     selectedDayOffset: Int,
     onSelectDayOffset: (Int) -> Unit,
+    period: ReportPeriod = ReportPeriod.WEEKLY,
     modifier: Modifier = Modifier
 ) {
-    var highlightedIndex by remember(bars) {
+    var highlightedIndex by remember(bars, period) {
         mutableIntStateOf((bars.size - 1).coerceAtLeast(0))
     }
 
     val maxMinutes = remember(bars, sleepGoalMinutes) {
         val peak = bars.maxOfOrNull { it.totalMinutes } ?: 0L
-        max(max(peak, sleepGoalMinutes.toLong() + 60L), 600L).toFloat() // At least 10h scale
+        max(max(peak, sleepGoalMinutes.toLong() + 60L), 600L).toFloat()
+    }
+
+    val chartTitle = when (period) {
+        ReportPeriod.DAILY -> "خلاصه خواب روز انتخاب‌شده"
+        ReportPeriod.WEEKLY -> "نمودار خواب ۷ روز اخیر"
+        ReportPeriod.TEN_DAYS -> "نمودار خواب ۱۰ روز اخیر"
+        ReportPeriod.MONTHLY -> "نمودار خواب ۳۰ روز اخیر (ماهانه)"
     }
 
     Surface(
@@ -85,9 +97,9 @@ fun WeeklyBarChartCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "نمودار خواب ۷ روز اخیر",
+                        text = chartTitle,
                         style = MaterialTheme.typography.titleMedium,
                         color = TextPrimary,
                         fontWeight = FontWeight.Bold
@@ -141,13 +153,25 @@ fun WeeklyBarChartCard(
                 Spacer(modifier = Modifier.height(12.dp))
             }
 
-            // Chart Canvas + Day labels in chronological LTR order
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 Column(modifier = Modifier.fillMaxWidth()) {
+                    val isDense = bars.size > 12
+
                     Canvas(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(180.dp)
+                            .height(185.dp)
+                            .pointerInput(bars) {
+                                detectTapGestures { offset ->
+                                    if (bars.isNotEmpty() && size.width > 0) {
+                                        val idx = ((offset.x / size.width) * bars.size)
+                                            .toInt()
+                                            .coerceIn(0, bars.lastIndex)
+                                        highlightedIndex = idx
+                                        onSelectDayOffset(bars[idx].dayOffset)
+                                    }
+                                }
+                            }
                     ) {
                         val w = size.width
                         val h = size.height
@@ -155,7 +179,6 @@ fun WeeklyBarChartCard(
                         val bottomPad = 6.dp.toPx()
                         val chartH = h - topPad - bottomPad
 
-                        // Horizontal reference grid lines (4h, 8h)
                         for (refHours in listOf(4, 8)) {
                             val refMins = refHours * 60f
                             if (refMins <= maxMinutes) {
@@ -169,22 +192,27 @@ fun WeeklyBarChartCard(
                             }
                         }
 
-                        // Bars
                         val count = bars.size.coerceAtLeast(1)
                         val slotW = w / count
-                        val barW = (slotW * 0.46f).coerceAtMost(34.dp.toPx())
+                        val barRatio = when {
+                            count == 1 -> 0.25f
+                            count <= 10 -> 0.50f
+                            else -> 0.62f
+                        }
+                        val maxBarW = if (count == 1) 64.dp.toPx() else if (isDense) 12.dp.toPx() else 34.dp.toPx()
+                        val barW = (slotW * barRatio).coerceIn(3.dp.toPx(), maxBarW)
+                        val cornerPx = if (isDense) 3.dp.toPx() else 10.dp.toPx()
 
                         bars.forEachIndexed { index, point ->
                             val cx = slotW * index + slotW / 2f
                             val x = cx - barW / 2f
                             val isSelected = index == highlightedIndex || point.dayOffset == selectedDayOffset
 
-                            // Background pillar
                             drawRoundRect(
-                                color = ElevatedNavy.copy(alpha = if (isSelected) 0.9f else 0.45f),
+                                color = ElevatedNavy.copy(alpha = if (isSelected) 0.95f else 0.42f),
                                 topLeft = Offset(x, topPad),
                                 size = Size(barW, chartH),
-                                cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                                cornerRadius = CornerRadius(cornerPx, cornerPx)
                             )
 
                             val nightH = (point.nightMinutes / maxMinutes) * chartH
@@ -196,17 +224,18 @@ fun WeeklyBarChartCard(
                                     brush = Brush.verticalGradient(listOf(SleepVioletGlow, SleepIndigo)),
                                     topLeft = Offset(x, nightTop),
                                     size = Size(barW, nightH),
-                                    cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
                                 )
                             }
 
                             if (napH > 0f) {
-                                val napTop = topPad + chartH - nightH - napH - (if (nightH > 0f) 2.dp.toPx() else 0f)
+                                val gap = if (nightH > 0f && !isDense) 2.dp.toPx() else 0f
+                                val napTop = topPad + chartH - nightH - napH - gap
                                 drawRoundRect(
                                     color = TealCyan,
                                     topLeft = Offset(x, napTop.coerceAtLeast(topPad)),
                                     size = Size(barW, napH),
-                                    cornerRadius = CornerRadius(8.dp.toPx(), 8.dp.toPx())
+                                    cornerRadius = CornerRadius(cornerPx, cornerPx)
                                 )
                             }
                         }
@@ -224,37 +253,58 @@ fun WeeklyBarChartCard(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Interactive day labels row
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        bars.forEachIndexed { index, point ->
-                            val isSelected = index == highlightedIndex
-                            Column(
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(if (isSelected) NavyContainerHigh else androidx.compose.ui.graphics.Color.Transparent)
-                                    .clickable {
-                                        highlightedIndex = index
-                                        onSelectDayOffset(point.dayOffset)
-                                    }
-                                    .padding(vertical = 6.dp)
-                            ) {
+                    if (!isDense) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            bars.forEachIndexed { index, point ->
+                                val isSelected = index == highlightedIndex
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (isSelected) NavyContainerHigh else Color.Transparent)
+                                        .clickable {
+                                            highlightedIndex = index
+                                            onSelectDayOffset(point.dayOffset)
+                                        }
+                                        .padding(vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = point.shortWeekday,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (isSelected) TealCyan else TextSecondary,
+                                        textAlign = TextAlign.Center
+                                    )
+                                    Text(
+                                        text = point.dayNumberFa,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isSelected) TextPrimary else TextSecondary,
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                                        textAlign = TextAlign.Center
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        // Compact axis markers for 30-day Monthly view
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            val markers = listOfNotNull(
+                                bars.firstOrNull(),
+                                bars.getOrNull(bars.size / 3),
+                                bars.getOrNull((bars.size * 2) / 3),
+                                bars.lastOrNull()
+                            )
+                            markers.forEach { m ->
                                 Text(
-                                    text = point.shortWeekday,
+                                    text = m.fullDateFa,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = if (isSelected) TealCyan else TextSecondary,
-                                    textAlign = TextAlign.Center
-                                )
-                                Text(
-                                    text = point.dayNumberFa,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = if (isSelected) TextPrimary else TextSecondary,
-                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    textAlign = TextAlign.Center
+                                    color = TextSecondary
                                 )
                             }
                         }

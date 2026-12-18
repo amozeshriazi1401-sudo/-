@@ -12,5 +12,8 @@ data class SleepSessionEntity(
     val isAutoDetected: Boolean = false,
     val qualityRating: Int = 4,
     val note: String = "",
+    val briefWakeCount: Int = 0,
+    val alarmDismissCount: Int = 0,
+    val wakeReason: String = "",
     val createdAtMillis: Long = System.currentTimeMillis()
 )

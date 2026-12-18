@@ -21,6 +21,11 @@ import com.example.util.DailySleepSummary
 import com.example.util.DayBarPoint
 import com.example.util.DayBounds
 import com.example.util.JalaliCalendar
+import com.example.util.MultiPeriodAverages
+import com.example.util.PeriodStatsSummary
+import com.example.util.ReportPeriod
+import com.example.util.SleepCoachCalculator
+import com.example.util.SleepGuidancePlan
 import com.example.util.SleepScoreCalculator
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -40,7 +45,10 @@ data class SleepEditorState(
     val type: SleepType,
     val qualityRating: Int = 4,
     val note: String = "",
-    val isAutoDetected: Boolean = false
+    val isAutoDetected: Boolean = false,
+    val briefWakeCount: Int = 0,
+    val alarmDismissCount: Int = 0,
+    val wakeReason: String = ""
 )
 
 data class WeeklyStatsSummary(
@@ -64,10 +72,28 @@ data class SleepUiState(
         activeBlocks = emptyList(),
         suggestedSleeps = emptyList(),
         appUsages = emptyList(),
+        appSessions = emptyList(),
         totalScreenOnMillis = 0L
     ),
     val weeklyBars: List<DayBarPoint> = emptyList(),
     val weeklyStats: WeeklyStatsSummary = WeeklyStatsSummary(0L, 0, null, 0),
+    val selectedReportPeriod: ReportPeriod = ReportPeriod.WEEKLY,
+    val selectedPeriodStats: PeriodStatsSummary = PeriodStatsSummary(
+        period = ReportPeriod.WEEKLY,
+        bars = emptyList(),
+        averageSleepMinutes = 0L,
+        totalSleepMinutes = 0L,
+        daysWithData = 0,
+        goalReachedDays = 0,
+        averageScore = null,
+        totalNapsCount = 0,
+        averageBedtimeFa = null,
+        averageWakeFa = null,
+        totalAlarmDismissCount = 0,
+        totalBriefWakeCount = 0
+    ),
+    val multiPeriodAverages: MultiPeriodAverages = MultiPeriodAverages(0L, 0L, 0L, 0, 0, 0),
+    val sleepGuidance: SleepGuidancePlan = SleepCoachCalculator.calculateGuidance(SleepSettings(), emptyList()),
     val hourlyTimeline: List<HourlyTimelineGroup> = emptyList(),
     val timelineAscending: Boolean = true,
     val timelineIncludeSleep: Boolean = true,
@@ -92,6 +118,7 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
     private val refreshTriggerFlow = MutableStateFlow(0)
     private val timelineAscendingFlow = MutableStateFlow(true)
     private val timelineIncludeSleepFlow = MutableStateFlow(true)
+    private val selectedReportPeriodFlow = MutableStateFlow(ReportPeriod.WEEKLY)
     private val usageSnapshotFlow = MutableStateFlow(
         DailyUsageSnapshot(
             hasPermission = repository.hasUsagePermission(),
@@ -116,15 +143,18 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
         Quad(offset, sessions, dismissed, settings)
     }
 
-    private val timelinePrefsFlow = combine(
+    private val viewPrefsFlow = combine(
         timelineAscendingFlow,
-        timelineIncludeSleepFlow
-    ) { asc, includeSleep -> asc to includeSleep }
+        timelineIncludeSleepFlow,
+        selectedReportPeriodFlow
+    ) { asc, includeSleep, reportPeriod ->
+        Triple(asc, includeSleep, reportPeriod)
+    }
 
     val uiState: StateFlow<SleepUiState> = combine(
         baseDataFlow,
         usageSnapshotFlow,
-        timelinePrefsFlow,
+        viewPrefsFlow,
         isLoadingUsageFlow,
         editorStateFlow,
         statusMessageFlow
@@ -133,13 +163,13 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
         val base = args[0] as Quad<Int, List<SleepSessionEntity>, List<DismissedSuggestionEntity>, SleepSettings>
         val usage = args[1] as DailyUsageSnapshot
         @Suppress("UNCHECKED_CAST")
-        val timelinePrefs = args[2] as Pair<Boolean, Boolean>
+        val viewPrefs = args[2] as Triple<Boolean, Boolean, ReportPeriod>
         val loadingUsage = args[3] as Boolean
         val editor = args[4] as SleepEditorState?
         val statusMsg = args[5] as String?
 
         val (offset, sessions, _, settings) = base
-        val (ascending, includeSleep) = timelinePrefs
+        val (ascending, includeSleep, reportPeriod) = viewPrefs
         val bounds = JalaliCalendar.getDayBoundsForOffset(offset)
         val dailySummary = SleepScoreCalculator.calculateDailySummary(
             dayBounds = bounds,
@@ -156,26 +186,35 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             dayStartMillis = bounds.startMillis,
             dayEndMillis = bounds.endMillis
         )
-        val weeklyBars = SleepScoreCalculator.buildSevenDayChart(
+
+        val multiAverages = SleepScoreCalculator.calculateMultiPeriodAverages(
             selectedDayOffset = offset,
             allSessions = sessions
         )
-        val daysWithData = weeklyBars.filter { it.totalMinutes > 0L }
-        val avgSleep = if (daysWithData.isNotEmpty()) {
-            daysWithData.sumOf { it.totalMinutes } / daysWithData.size
+
+        val periodStats = SleepScoreCalculator.calculatePeriodStats(
+            period = reportPeriod,
+            selectedDayOffset = offset,
+            allSessions = sessions,
+            sleepGoalMinutes = settings.sleepGoalMinutes
+        )
+
+        val weeklyStatsObj = if (reportPeriod == ReportPeriod.WEEKLY) {
+            periodStats
         } else {
-            0L
+            SleepScoreCalculator.calculatePeriodStats(
+                period = ReportPeriod.WEEKLY,
+                selectedDayOffset = offset,
+                allSessions = sessions,
+                sleepGoalMinutes = settings.sleepGoalMinutes
+            )
         }
-        val goalReached = weeklyBars.count { it.totalMinutes >= settings.sleepGoalMinutes }
-        val weekScores = (-6..0).mapNotNull { rel ->
-            val b = JalaliCalendar.getDayBoundsForOffset(offset + rel)
-            SleepScoreCalculator.calculateDailySummary(b, sessions, settings.sleepGoalMinutes).regularityScore
-        }
-        val avgScore = if (weekScores.isNotEmpty()) weekScores.average().toInt() else null
-        val weekStart = JalaliCalendar.getDayBoundsForOffset(offset - 6).startMillis
-        val totalNaps = sessions.count {
-            it.type == SleepType.NAP && it.endMillis in weekStart until bounds.endMillis
-        }
+
+        val sleepGuidance = SleepCoachCalculator.calculateGuidance(
+            settings = settings,
+            allSessions = sessions,
+            referenceDayOffset = offset
+        )
 
         val relLabel = when (offset) {
             0 -> "امروز"
@@ -207,13 +246,17 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             daySessions = daySessions,
             timelineSleeps = timelineSleeps,
             usageSnapshot = usage,
-            weeklyBars = weeklyBars,
+            weeklyBars = weeklyStatsObj.bars,
             weeklyStats = WeeklyStatsSummary(
-                averageSleepMinutes = avgSleep,
-                goalReachedDays = goalReached,
-                averageScore = avgScore,
-                totalNapsCount = totalNaps
+                averageSleepMinutes = weeklyStatsObj.averageSleepMinutes,
+                goalReachedDays = weeklyStatsObj.goalReachedDays,
+                averageScore = weeklyStatsObj.averageScore,
+                totalNapsCount = weeklyStatsObj.totalNapsCount
             ),
+            selectedReportPeriod = reportPeriod,
+            selectedPeriodStats = periodStats,
+            multiPeriodAverages = multiAverages,
+            sleepGuidance = sleepGuidance,
             hourlyTimeline = orderedGroups,
             timelineAscending = ascending,
             timelineIncludeSleep = includeSleep,
@@ -247,6 +290,10 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
         if (selectedDayOffsetFlow.value < 0) {
             selectedDayOffsetFlow.value = selectedDayOffsetFlow.value + 1
         }
+    }
+
+    fun selectReportPeriod(period: ReportPeriod) {
+        selectedReportPeriodFlow.value = period
     }
 
     fun refreshUsage() {
@@ -284,13 +331,14 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openNewSleepEditor(defaultType: SleepType = SleepType.NIGHT_SLEEP) {
         val bounds = JalaliCalendar.getDayBoundsForOffset(selectedDayOffsetFlow.value)
+        val settings = uiState.value.settings
         editorStateFlow.value = if (defaultType == SleepType.NIGHT_SLEEP) {
             SleepEditorState(
                 dayStartMillis = bounds.startMillis,
-                startHour = 23,
-                startMinute = 30,
-                endHour = 7,
-                endMinute = 0,
+                startHour = settings.targetBedtimeHour,
+                startMinute = settings.targetBedtimeMinute,
+                endHour = settings.targetWakeHour,
+                endMinute = settings.targetWakeMinute,
                 type = SleepType.NIGHT_SLEEP
             )
         } else {
@@ -319,7 +367,10 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             type = session.type,
             qualityRating = session.qualityRating,
             note = session.note,
-            isAutoDetected = session.isAutoDetected
+            isAutoDetected = session.isAutoDetected,
+            briefWakeCount = session.briefWakeCount,
+            alarmDismissCount = session.alarmDismissCount,
+            wakeReason = session.wakeReason
         )
     }
 
@@ -335,9 +386,12 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             endHour = eh,
             endMinute = em,
             type = suggestion.suggestedType,
-            qualityRating = 4,
-            note = "تاییدشده از بازه سکون",
-            isAutoDetected = true
+            qualityRating = if (suggestion.briefWakeCount + suggestion.alarmDismissCount >= 3) 3 else 4,
+            note = suggestion.wakeReasonFa.ifBlank { "تاییدشده از بازه سکون" },
+            isAutoDetected = true,
+            briefWakeCount = suggestion.briefWakeCount,
+            alarmDismissCount = suggestion.alarmDismissCount,
+            wakeReason = suggestion.wakeReasonFa
         )
     }
 
@@ -363,7 +417,6 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
             editor.startHour,
             editor.startMinute
         )
-        // If start time is >= end time (e.g., 23:30 to 07:00), interpret start as previous evening
         if (startMillis >= endMillis) {
             startMillis -= 86_400_000L
         }
@@ -380,7 +433,10 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
                 type = editor.type,
                 isAutoDetected = editor.isAutoDetected,
                 qualityRating = editor.qualityRating,
-                note = editor.note.trim()
+                note = editor.note.trim(),
+                briefWakeCount = editor.briefWakeCount,
+                alarmDismissCount = editor.alarmDismissCount,
+                wakeReason = editor.wakeReason
             )
             repository.saveSleepSession(entity)
             editorStateFlow.value = null
@@ -403,7 +459,7 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
     fun quickConfirmSuggestion(suggestion: DetectedSleepSuggestion) {
         viewModelScope.launch {
             repository.confirmSuggestion(suggestion)
-            statusMessageFlow.value = "بازه خواب پیشنهادی تایید و ذخیره شد"
+            statusMessageFlow.value = "بازه خواب با جزئیات هوشمند تایید و ذخیره شد"
         }
     }
 
@@ -429,6 +485,47 @@ class SleepViewModel(application: Application) : AndroidViewModel(application) {
     fun updateAutoDetectEnabled(enabled: Boolean) {
         viewModelScope.launch {
             repository.updateAutoDetectEnabled(enabled)
+        }
+    }
+
+    fun updateSleepOnsetLatencyMinutes(minutes: Int) {
+        viewModelScope.launch {
+            repository.updateSleepOnsetLatencyMinutes(minutes)
+        }
+    }
+
+    fun updateBriefWakeGraceMinutes(minutes: Int) {
+        viewModelScope.launch {
+            repository.updateBriefWakeGraceMinutes(minutes)
+        }
+    }
+
+    fun updateWakeBeforePickupMinutes(minutes: Int) {
+        viewModelScope.launch {
+            repository.updateWakeBeforePickupMinutes(minutes)
+        }
+    }
+
+    fun updateIgnoreAlarmAppsEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repository.updateIgnoreAlarmAppsEnabled(enabled)
+        }
+    }
+
+    fun updateTargetSchedule(
+        bedtimeHour: Int,
+        bedtimeMinute: Int,
+        wakeHour: Int,
+        wakeMinute: Int
+    ) {
+        viewModelScope.launch {
+            repository.updateTargetSchedule(bedtimeHour, bedtimeMinute, wakeHour, wakeMinute)
+        }
+    }
+
+    fun updateWindDownBuffers(screenOffMinutes: Int, inBedMinutes: Int) {
+        viewModelScope.launch {
+            repository.updateWindDownBuffers(screenOffMinutes, inBedMinutes)
         }
     }
 

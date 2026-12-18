@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -244,6 +245,17 @@ fun SleepTimeline24hCard(
                                         pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                                     )
                                 )
+                                // Draw small alarm/brief-check markers inside merged sleep suggestion
+                                for (marker in sug.interruptions) {
+                                    if (marker.timeMillis in dayBounds.startMillis..dayBounds.endMillis) {
+                                        val mx = ((marker.timeMillis - dayBounds.startMillis) / daySpan) * w
+                                        drawCircle(
+                                            color = if (marker.isAlarm) AmberUsage else TealCyan,
+                                            radius = 3.2.dp.toPx(),
+                                            center = Offset(mx, barTop + barHeight / 2f)
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -437,6 +449,32 @@ private fun SuggestedSleepQuickCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = TealCyan
                     )
+                    if (suggestion.sleepLatencyAppliedMinutes > 0 || suggestion.wakeBufferAppliedMinutes > 0) {
+                        Text(
+                            text = "خاموشی گوشی: ${JalaliCalendar.formatTimeFa(suggestion.rawStartMillis)} تا ${JalaliCalendar.formatTimeFa(suggestion.rawEndMillis)} (${JalaliCalendar.formatIntFa(suggestion.sleepLatencyAppliedMinutes)}د تاخیر خواب)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TextSecondary
+                        )
+                    }
+                    if (suggestion.wakeReasonFa.isNotBlank() || suggestion.alarmDismissCount > 0 || suggestion.briefWakeCount > 0) {
+                        Spacer(modifier = Modifier.height(3.dp))
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Alarm,
+                                contentDescription = null,
+                                tint = AmberUsage,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Text(
+                                text = suggestion.wakeReasonFa,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = AmberUsage
+                            )
+                        }
+                    }
                 }
             }
 

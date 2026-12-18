@@ -9,17 +9,40 @@ data class UsageTimelineBlock(
     val endMillis: Long,
     val packageName: String? = null,
     val appName: String? = null,
-    val isHighIntensity: Boolean = false
+    val isHighIntensity: Boolean = false,
+    val isAlarmInteraction: Boolean = false,
+    val isBriefCheck: Boolean = false
+) {
+    val durationMillis: Long
+        get() = (endMillis - startMillis).coerceAtLeast(0L)
+}
+
+data class SleepInterruptionMarker(
+    val timeMillis: Long,
+    val durationSeconds: Long,
+    val isAlarm: Boolean
 )
 
 data class DetectedSleepSuggestion(
     val signature: String,
     val startMillis: Long,
     val endMillis: Long,
-    val suggestedType: SleepType
+    val rawStartMillis: Long = startMillis,
+    val rawEndMillis: Long = endMillis,
+    val suggestedType: SleepType,
+    val sleepLatencyAppliedMinutes: Int = 0,
+    val wakeBufferAppliedMinutes: Int = 0,
+    val briefWakeCount: Int = 0,
+    val alarmDismissCount: Int = 0,
+    val endedByAlarm: Boolean = false,
+    val wakeReasonFa: String = "",
+    val interruptions: List<SleepInterruptionMarker> = emptyList()
 ) {
     val durationMinutes: Long
         get() = ((endMillis - startMillis) / 60_000L).coerceAtLeast(0L)
+
+    val rawDurationMinutes: Long
+        get() = ((rawEndMillis - rawStartMillis) / 60_000L).coerceAtLeast(0L)
 }
 
 data class AppUsageSummary(
@@ -35,7 +58,8 @@ data class AppUsageSession(
     val appName: String,
     val startMillis: Long,
     val endMillis: Long,
-    val appIcon: Drawable? = null
+    val appIcon: Drawable? = null,
+    val isAlarmApp: Boolean = false
 ) {
     val durationMillis: Long
         get() = (endMillis - startMillis).coerceAtLeast(0L)

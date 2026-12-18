@@ -14,7 +14,9 @@ data class DailySleepSummary(
     val bedtimeMillis: Long?,
     val wakeUpMillis: Long?,
     val regularityScore: Int?, // null when no sleep is recorded for the day
-    val scoreLabel: String
+    val scoreLabel: String,
+    val totalBriefWakeCount: Int = 0,
+    val totalAlarmDismissCount: Int = 0
 )
 
 data class DayBarPoint(
@@ -29,12 +31,39 @@ data class DayBarPoint(
     val totalMinutes: Long get() = nightMinutes + napMinutes
 }
 
+enum class ReportPeriod(val daysCount: Int, val persianTitle: String) {
+    DAILY(1, "روزانه"),
+    WEEKLY(7, "هفتگی"),
+    TEN_DAYS(10, "۱۰ روزه"),
+    MONTHLY(30, "ماهانه")
+}
+
+data class PeriodStatsSummary(
+    val period: ReportPeriod,
+    val bars: List<DayBarPoint>,
+    val averageSleepMinutes: Long,
+    val totalSleepMinutes: Long,
+    val daysWithData: Int,
+    val goalReachedDays: Int,
+    val averageScore: Int?,
+    val totalNapsCount: Int,
+    val averageBedtimeFa: String?,
+    val averageWakeFa: String?,
+    val totalAlarmDismissCount: Int,
+    val totalBriefWakeCount: Int
+)
+
+data class MultiPeriodAverages(
+    val weeklyAverageMinutes: Long,
+    val tenDayAverageMinutes: Long,
+    val monthlyAverageMinutes: Long,
+    val weeklyDaysWithData: Int,
+    val tenDayDaysWithData: Int,
+    val monthlyDaysWithData: Int
+)
+
 object SleepScoreCalculator {
 
-    /**
-     * Sessions whose wake-up (`endMillis`) falls inside [dayStartMillis, dayEndMillis)
-     * belong to this day's sleep summary (matching Samsung Health's sleep-day attribution).
-     */
     fun sessionsAttributedToDay(
         allSessions: List<SleepSessionEntity>,
         dayStartMillis: Long,
@@ -45,10 +74,6 @@ object SleepScoreCalculator {
             .sortedBy { it.startMillis }
     }
 
-    /**
-     * Sessions that visually overlap the 24-hour window [dayStartMillis, dayEndMillis)
-     * for the 24h timeline bar.
-     */
     fun sessionsOverlappingDay(
         allSessions: List<SleepSessionEntity>,
         dayStartMillis: Long,
@@ -91,6 +116,9 @@ object SleepScoreCalculator {
         val bedtimeMillis = primarySession?.startMillis
         val wakeUpMillis = primarySession?.endMillis
 
+        val totalBriefWakes = daySessions.sumOf { it.briefWakeCount }
+        val totalAlarmDismisses = daySessions.sumOf { it.alarmDismissCount }
+
         // 1. Duration adequacy score (up to 50 points)
         val goal = sleepGoalMinutes.coerceAtLeast(180).toFloat()
         val durationErrorRatio = abs(totalMinutes - goal) / (goal * 0.65f)
@@ -98,7 +126,6 @@ object SleepScoreCalculator {
 
         // 2. Bedtime & wake-up regularity across last 7 days (up to 35 points)
         val recentPrimaries = (-6..0).mapNotNull { offset ->
-            val bounds = JalaliCalendar.getDayBoundsForOffset(0, timeZone)
             val cal = Calendar.getInstance(timeZone).apply {
                 timeInMillis = dayBounds.startMillis
                 add(Calendar.DAY_OF_YEAR, offset)
@@ -112,7 +139,7 @@ object SleepScoreCalculator {
         }
 
         val regularityComponent = if (recentPrimaries.size <= 1 || primarySession == null) {
-            32f // Slight baseline bonus when only 1 day exists
+            32f
         } else {
             val bedMinutes = recentPrimaries.map { minuteOfDayCenteredAtNoon(it.startMillis, timeZone) }
             val wakeMinutes = recentPrimaries.map { minuteOfDay(it.endMillis, timeZone) }
@@ -124,12 +151,10 @@ object SleepScoreCalculator {
             (35.0 * (1.0 - (avgDeviation / 150.0)).coerceIn(0.0, 1.0)).toFloat()
         }
 
-        // 3. Consolidation score (up to 15 points)
-        val consolidationScore = when {
-            daySessions.size <= 2 -> 15f
-            daySessions.size == 3 -> 12f
-            else -> (15f - (daySessions.size - 2) * 2.5f).coerceAtLeast(5f)
-        }
+        // 3. Consolidation & interruption score (up to 15 points)
+        val sessionCountPenalty = if (daySessions.size <= 2) 0f else (daySessions.size - 2) * 2.5f
+        val interruptionPenalty = (totalBriefWakes * 0.8f + totalAlarmDismisses * 0.5f).coerceAtMost(4f)
+        val consolidationScore = (15f - sessionCountPenalty - interruptionPenalty).coerceAtLeast(4f)
 
         val totalScore = (durationScore + regularityComponent + consolidationScore)
             .roundToInt()
@@ -149,7 +174,9 @@ object SleepScoreCalculator {
             bedtimeMillis = bedtimeMillis,
             wakeUpMillis = wakeUpMillis,
             regularityScore = totalScore,
-            scoreLabel = label
+            scoreLabel = label,
+            totalBriefWakeCount = totalBriefWakes,
+            totalAlarmDismissCount = totalAlarmDismisses
         )
     }
 
@@ -157,8 +184,16 @@ object SleepScoreCalculator {
         selectedDayOffset: Int,
         allSessions: List<SleepSessionEntity>,
         timeZone: TimeZone = TimeZone.getDefault()
+    ): List<DayBarPoint> = buildPeriodChart(selectedDayOffset, 7, allSessions, timeZone)
+
+    fun buildPeriodChart(
+        selectedDayOffset: Int,
+        daysCount: Int,
+        allSessions: List<SleepSessionEntity>,
+        timeZone: TimeZone = TimeZone.getDefault()
     ): List<DayBarPoint> {
-        return (-6..0).map { rel ->
+        val count = daysCount.coerceAtLeast(1)
+        return (-(count - 1)..0).map { rel ->
             val offset = selectedDayOffset + rel
             val bounds = JalaliCalendar.getDayBoundsForOffset(offset, timeZone)
             val attributed = sessionsAttributedToDay(allSessions, bounds.startMillis, bounds.endMillis)
@@ -179,15 +214,94 @@ object SleepScoreCalculator {
         }
     }
 
+    fun calculatePeriodStats(
+        period: ReportPeriod,
+        selectedDayOffset: Int,
+        allSessions: List<SleepSessionEntity>,
+        sleepGoalMinutes: Int,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): PeriodStatsSummary {
+        val bars = buildPeriodChart(selectedDayOffset, period.daysCount, allSessions, timeZone)
+        val daysWithDataBars = bars.filter { it.totalMinutes > 0L }
+        val totalSleep = daysWithDataBars.sumOf { it.totalMinutes }
+        val avgSleep = if (daysWithDataBars.isNotEmpty()) totalSleep / daysWithDataBars.size else 0L
+        val goalReached = bars.count { it.totalMinutes >= sleepGoalMinutes }
+
+        val periodStartBounds = JalaliCalendar.getDayBoundsForOffset(selectedDayOffset - (period.daysCount - 1), timeZone)
+        val periodEndBounds = JalaliCalendar.getDayBoundsForOffset(selectedDayOffset, timeZone)
+        val periodSessions = allSessions.filter {
+            it.endMillis in periodStartBounds.startMillis until periodEndBounds.endMillis && it.endMillis > it.startMillis
+        }
+
+        val scores = (-(period.daysCount - 1)..0).mapNotNull { rel ->
+            val b = JalaliCalendar.getDayBoundsForOffset(selectedDayOffset + rel, timeZone)
+            calculateDailySummary(b, allSessions, sleepGoalMinutes, timeZone).regularityScore
+        }
+        val avgScore = if (scores.isNotEmpty()) scores.average().roundToInt() else null
+
+        val primaryNightSessions = (-(period.daysCount - 1)..0).mapNotNull { rel ->
+            val b = JalaliCalendar.getDayBoundsForOffset(selectedDayOffset + rel, timeZone)
+            val attributed = sessionsAttributedToDay(allSessions, b.startMillis, b.endMillis)
+            attributed.filter { it.type == SleepType.NIGHT_SLEEP }.maxByOrNull { it.endMillis - it.startMillis }
+                ?: attributed.maxByOrNull { it.endMillis - it.startMillis }
+        }
+
+        val avgBedtimeFa = if (primaryNightSessions.isNotEmpty()) {
+            val avgCentered = primaryNightSessions.map { minuteOfDayCenteredAtNoon(it.startMillis, timeZone) }.average().roundToInt()
+            val wrapped = ((avgCentered % 1440) + 1440) % 1440
+            JalaliCalendar.formatHourMinuteFa(wrapped / 60, wrapped % 60)
+        } else null
+
+        val avgWakeFa = if (primaryNightSessions.isNotEmpty()) {
+            val avgWake = primaryNightSessions.map { minuteOfDay(it.endMillis, timeZone) }.average().roundToInt()
+            val wrapped = ((avgWake % 1440) + 1440) % 1440
+            JalaliCalendar.formatHourMinuteFa(wrapped / 60, wrapped % 60)
+        } else null
+
+        return PeriodStatsSummary(
+            period = period,
+            bars = bars,
+            averageSleepMinutes = avgSleep,
+            totalSleepMinutes = totalSleep,
+            daysWithData = daysWithDataBars.size,
+            goalReachedDays = goalReached,
+            averageScore = avgScore,
+            totalNapsCount = periodSessions.count { it.type == SleepType.NAP },
+            averageBedtimeFa = avgBedtimeFa,
+            averageWakeFa = avgWakeFa,
+            totalAlarmDismissCount = periodSessions.sumOf { it.alarmDismissCount },
+            totalBriefWakeCount = periodSessions.sumOf { it.briefWakeCount }
+        )
+    }
+
+    fun calculateMultiPeriodAverages(
+        selectedDayOffset: Int,
+        allSessions: List<SleepSessionEntity>,
+        timeZone: TimeZone = TimeZone.getDefault()
+    ): MultiPeriodAverages {
+        val monthlyBars = buildPeriodChart(selectedDayOffset, 30, allSessions, timeZone)
+        val tenDayBars = monthlyBars.takeLast(10)
+        val weeklyBars = monthlyBars.takeLast(7)
+
+        val wData = weeklyBars.filter { it.totalMinutes > 0L }
+        val tData = tenDayBars.filter { it.totalMinutes > 0L }
+        val mData = monthlyBars.filter { it.totalMinutes > 0L }
+
+        return MultiPeriodAverages(
+            weeklyAverageMinutes = if (wData.isNotEmpty()) wData.sumOf { it.totalMinutes } / wData.size else 0L,
+            tenDayAverageMinutes = if (tData.isNotEmpty()) tData.sumOf { it.totalMinutes } / tData.size else 0L,
+            monthlyAverageMinutes = if (mData.isNotEmpty()) mData.sumOf { it.totalMinutes } / mData.size else 0L,
+            weeklyDaysWithData = wData.size,
+            tenDayDaysWithData = tData.size,
+            monthlyDaysWithData = mData.size
+        )
+    }
+
     private fun minuteOfDay(millis: Long, timeZone: TimeZone): Double {
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = millis }
         return (cal.get(Calendar.HOUR_OF_DAY) * 60 + cal.get(Calendar.MINUTE)).toDouble()
     }
 
-    /**
-     * Centers bedtime around midnight (e.g. 23:30 -> -30, 01:00 -> +60)
-     * so evening/after-midnight bedtimes compare smoothly without 24h wrap jumps.
-     */
     private fun minuteOfDayCenteredAtNoon(millis: Long, timeZone: TimeZone): Double {
         val raw = minuteOfDay(millis, timeZone)
         return if (raw >= 720.0) raw - 1440.0 else raw

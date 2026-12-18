@@ -38,8 +38,7 @@ class SleepRepository(
         return usageTracker.loadDailyUsage(
             dayStartMillis = dayBounds.startMillis,
             dayEndMillis = dayBounds.endMillis,
-            inactivityThresholdMinutes = settings.inactivityThresholdMinutes,
-            autoDetectEnabled = settings.autoDetectEnabled,
+            settings = settings,
             confirmedSleeps = confirmedSleeps,
             dismissedSuggestions = dismissed
         )
@@ -68,8 +67,11 @@ class SleepRepository(
                 endMillis = suggestion.endMillis,
                 type = overrideType,
                 isAutoDetected = true,
-                qualityRating = 4,
-                note = "تشخیص خودکار از سکون گوشی"
+                qualityRating = if (suggestion.briefWakeCount + suggestion.alarmDismissCount >= 3) 3 else 4,
+                note = suggestion.wakeReasonFa.ifBlank { "تشخیص خودکار از سکون گوشی" },
+                briefWakeCount = suggestion.briefWakeCount,
+                alarmDismissCount = suggestion.alarmDismissCount,
+                wakeReason = suggestion.wakeReasonFa
             )
         )
     }
@@ -78,8 +80,8 @@ class SleepRepository(
         sleepDao.insertDismissed(
             DismissedSuggestionEntity(
                 signature = suggestion.signature,
-                startMillis = suggestion.startMillis,
-                endMillis = suggestion.endMillis
+                startMillis = suggestion.rawStartMillis,
+                endMillis = suggestion.rawEndMillis
             )
         )
     }
@@ -94,6 +96,35 @@ class SleepRepository(
 
     suspend fun updateAutoDetectEnabled(enabled: Boolean) {
         settingsDataStore.setAutoDetectEnabled(enabled)
+    }
+
+    suspend fun updateSleepOnsetLatencyMinutes(minutes: Int) {
+        settingsDataStore.setSleepOnsetLatencyMinutes(minutes)
+    }
+
+    suspend fun updateBriefWakeGraceMinutes(minutes: Int) {
+        settingsDataStore.setBriefWakeGraceMinutes(minutes)
+    }
+
+    suspend fun updateWakeBeforePickupMinutes(minutes: Int) {
+        settingsDataStore.setWakeBeforePickupMinutes(minutes)
+    }
+
+    suspend fun updateIgnoreAlarmAppsEnabled(enabled: Boolean) {
+        settingsDataStore.setIgnoreAlarmAppsEnabled(enabled)
+    }
+
+    suspend fun updateTargetSchedule(
+        bedtimeHour: Int,
+        bedtimeMinute: Int,
+        wakeHour: Int,
+        wakeMinute: Int
+    ) {
+        settingsDataStore.setTargetSchedule(bedtimeHour, bedtimeMinute, wakeHour, wakeMinute)
+    }
+
+    suspend fun updateWindDownBuffers(screenOffMinutes: Int, inBedMinutes: Int) {
+        settingsDataStore.setWindDownBuffers(screenOffMinutes, inBedMinutes)
     }
 
     suspend fun exportBackup(uri: Uri): BackupResult {

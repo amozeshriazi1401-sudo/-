@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Alarm
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Bedtime
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -151,6 +152,25 @@ fun SleepSessionItemCard(
                             style = MaterialTheme.typography.labelSmall,
                             color = AmberUsage
                         )
+                        if (session.alarmDismissCount > 0 || session.briefWakeCount > 0) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Rounded.Alarm,
+                                contentDescription = null,
+                                tint = TealCyan,
+                                modifier = Modifier.size(13.dp)
+                            )
+                            Spacer(modifier = Modifier.width(2.dp))
+                            val parts = buildList {
+                                if (session.alarmDismissCount > 0) add("${JalaliCalendar.formatIntFa(session.alarmDismissCount)} آلارم")
+                                if (session.briefWakeCount > 0) add("${JalaliCalendar.formatIntFa(session.briefWakeCount)} چک")
+                            }.joinToString("، ")
+                            Text(
+                                text = parts,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TealCyan
+                            )
+                        }
                         if (session.note.isNotBlank()) {
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(

@@ -177,7 +177,7 @@ fun SabteKhabApp(
             ),
             NavTab(
                 route = ROUTE_WEEKLY_STATS,
-                label = "آمار هفتگی",
+                label = "گزارش‌ها",
                 selectedIcon = Icons.Rounded.BarChart,
                 unselectedIcon = Icons.Outlined.BarChart,
                 testTag = "tab_weekly"
@@ -294,6 +294,15 @@ fun SabteKhabApp(
                             launchSingleTop = true
                             restoreState = true
                         }
+                    },
+                    onEditSchedule = {
+                        navController.navigate(ROUTE_SETTINGS) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
                     }
                 )
             }
@@ -318,7 +327,17 @@ fun SabteKhabApp(
                     onPreviousDay = viewModel::previousDay,
                     onNextDay = viewModel::nextDay,
                     onGoToday = { viewModel.selectDayOffset(0) },
-                    onSelectDayOffset = viewModel::selectDayOffset
+                    onSelectDayOffset = viewModel::selectDayOffset,
+                    onSelectReportPeriod = viewModel::selectReportPeriod,
+                    onEditSchedule = {
+                        navController.navigate(ROUTE_SETTINGS) {
+                            popUpTo(navController.graph.findStartDestination().id) {
+                                saveState = true
+                            }
+                            launchSingleTop = true
+                            restoreState = true
+                        }
+                    }
                 )
             }
 
@@ -328,6 +347,12 @@ fun SabteKhabApp(
                     onSleepGoalChange = viewModel::updateSleepGoalMinutes,
                     onInactivityThresholdChange = viewModel::updateInactivityThresholdMinutes,
                     onAutoDetectToggle = viewModel::updateAutoDetectEnabled,
+                    onSleepOnsetLatencyChange = viewModel::updateSleepOnsetLatencyMinutes,
+                    onBriefWakeGraceChange = viewModel::updateBriefWakeGraceMinutes,
+                    onWakeBeforePickupChange = viewModel::updateWakeBeforePickupMinutes,
+                    onIgnoreAlarmAppsToggle = viewModel::updateIgnoreAlarmAppsEnabled,
+                    onTargetScheduleChange = viewModel::updateTargetSchedule,
+                    onWindDownBuffersChange = viewModel::updateWindDownBuffers,
                     onOpenUsageAccessSettings = openUsageSettings,
                     onExportJson = { exportLauncher.launch("sabte-khab-backup.json") },
                     onImportJson = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }

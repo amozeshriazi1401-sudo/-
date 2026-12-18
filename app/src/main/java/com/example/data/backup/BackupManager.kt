@@ -26,27 +26,41 @@ sealed interface BackupResult {
 class BackupManager(private val context: Context) {
 
     fun serializeToJson(payload: BackupPayload): String {
+        val s = payload.settings
         val root = JSONObject().apply {
             put("app", "SabteKhab")
-            put("version", 1)
+            put("version", 2)
             put("exportedAtMillis", System.currentTimeMillis())
 
             put("settings", JSONObject().apply {
-                put("sleepGoalMinutes", payload.settings.sleepGoalMinutes)
-                put("inactivityThresholdMinutes", payload.settings.inactivityThresholdMinutes)
-                put("autoDetectEnabled", payload.settings.autoDetectEnabled)
+                put("sleepGoalMinutes", s.sleepGoalMinutes)
+                put("inactivityThresholdMinutes", s.inactivityThresholdMinutes)
+                put("autoDetectEnabled", s.autoDetectEnabled)
+                put("sleepOnsetLatencyMinutes", s.sleepOnsetLatencyMinutes)
+                put("briefWakeGraceMinutes", s.briefWakeGraceMinutes)
+                put("wakeBeforePickupMinutes", s.wakeBeforePickupMinutes)
+                put("ignoreAlarmAppsEnabled", s.ignoreAlarmAppsEnabled)
+                put("targetBedtimeHour", s.targetBedtimeHour)
+                put("targetBedtimeMinute", s.targetBedtimeMinute)
+                put("targetWakeHour", s.targetWakeHour)
+                put("targetWakeMinute", s.targetWakeMinute)
+                put("screenOffBeforeSleepMinutes", s.screenOffBeforeSleepMinutes)
+                put("inBedBeforePhoneOffMinutes", s.inBedBeforePhoneOffMinutes)
             })
 
             val sessionsArray = JSONArray()
-            for (s in payload.sessions) {
+            for (session in payload.sessions) {
                 sessionsArray.put(JSONObject().apply {
-                    put("startMillis", s.startMillis)
-                    put("endMillis", s.endMillis)
-                    put("type", s.type.name)
-                    put("isAutoDetected", s.isAutoDetected)
-                    put("qualityRating", s.qualityRating)
-                    put("note", s.note)
-                    put("createdAtMillis", s.createdAtMillis)
+                    put("startMillis", session.startMillis)
+                    put("endMillis", session.endMillis)
+                    put("type", session.type.name)
+                    put("isAutoDetected", session.isAutoDetected)
+                    put("qualityRating", session.qualityRating)
+                    put("note", session.note)
+                    put("briefWakeCount", session.briefWakeCount)
+                    put("alarmDismissCount", session.alarmDismissCount)
+                    put("wakeReason", session.wakeReason)
+                    put("createdAtMillis", session.createdAtMillis)
                 })
             }
             put("sessions", sessionsArray)
@@ -72,7 +86,17 @@ class BackupManager(private val context: Context) {
             SleepSettings(
                 sleepGoalMinutes = settingsObj.optInt("sleepGoalMinutes", 480).coerceIn(240, 720),
                 inactivityThresholdMinutes = settingsObj.optInt("inactivityThresholdMinutes", 60).coerceIn(30, 240),
-                autoDetectEnabled = settingsObj.optBoolean("autoDetectEnabled", true)
+                autoDetectEnabled = settingsObj.optBoolean("autoDetectEnabled", true),
+                sleepOnsetLatencyMinutes = settingsObj.optInt("sleepOnsetLatencyMinutes", 15).coerceIn(0, 45),
+                briefWakeGraceMinutes = settingsObj.optInt("briefWakeGraceMinutes", 4).coerceIn(1, 15),
+                wakeBeforePickupMinutes = settingsObj.optInt("wakeBeforePickupMinutes", 0).coerceIn(0, 20),
+                ignoreAlarmAppsEnabled = settingsObj.optBoolean("ignoreAlarmAppsEnabled", true),
+                targetBedtimeHour = settingsObj.optInt("targetBedtimeHour", 23).coerceIn(0, 23),
+                targetBedtimeMinute = settingsObj.optInt("targetBedtimeMinute", 30).coerceIn(0, 59),
+                targetWakeHour = settingsObj.optInt("targetWakeHour", 7).coerceIn(0, 23),
+                targetWakeMinute = settingsObj.optInt("targetWakeMinute", 30).coerceIn(0, 59),
+                screenOffBeforeSleepMinutes = settingsObj.optInt("screenOffBeforeSleepMinutes", 20).coerceIn(10, 60),
+                inBedBeforePhoneOffMinutes = settingsObj.optInt("inBedBeforePhoneOffMinutes", 15).coerceIn(0, 45)
             )
         } else {
             SleepSettings()
@@ -97,6 +121,9 @@ class BackupManager(private val context: Context) {
                     isAutoDetected = obj.optBoolean("isAutoDetected", false),
                     qualityRating = obj.optInt("qualityRating", 4).coerceIn(1, 5),
                     note = obj.optString("note", ""),
+                    briefWakeCount = obj.optInt("briefWakeCount", 0).coerceAtLeast(0),
+                    alarmDismissCount = obj.optInt("alarmDismissCount", 0).coerceAtLeast(0),
+                    wakeReason = obj.optString("wakeReason", ""),
                     createdAtMillis = obj.optLong("createdAtMillis", System.currentTimeMillis())
                 )
             )

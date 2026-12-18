@@ -40,6 +40,7 @@ import com.example.ui.SleepUiState
 import com.example.ui.components.AppUsageSectionCard
 import com.example.ui.components.DailySummaryHeroCard
 import com.example.ui.components.JalaliDateHeader
+import com.example.ui.components.SleepGuidanceCard
 import com.example.ui.components.SleepSessionItemCard
 import com.example.ui.components.SleepTimeline24hCard
 import com.example.ui.components.UsagePermissionBannerCard
@@ -65,6 +66,7 @@ fun TodaySleepScreen(
     onEditSession: (SleepSessionEntity) -> Unit,
     onDeleteSession: (Long) -> Unit,
     onOpenVerticalTimeline: () -> Unit,
+    onEditSchedule: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Box(
@@ -99,6 +101,13 @@ fun TodaySleepScreen(
                 DailySummaryHeroCard(
                     summary = state.dailySummary,
                     sleepGoalMinutes = state.settings.sleepGoalMinutes
+                )
+            }
+
+            item(key = "sleep_guidance") {
+                SleepGuidanceCard(
+                    guidance = state.sleepGuidance,
+                    onEditSchedule = onEditSchedule
                 )
             }
 

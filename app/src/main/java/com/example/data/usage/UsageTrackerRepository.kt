@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Process
 import com.example.data.local.DismissedSuggestionEntity
 import com.example.data.local.SleepSessionEntity
+import com.example.data.local.SleepSettings
 import com.example.data.local.SleepType
 import com.example.util.JalaliCalendar
 import kotlinx.coroutines.Dispatchers
@@ -23,6 +24,7 @@ class UsageTrackerRepository(private val context: Context) {
     fun hasUsageStatsPermission(): Boolean {
         val appOps = context.getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
         val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            @Suppress("DEPRECATION")
             appOps.unsafeCheckOpNoThrow(
                 AppOpsManager.OPSTR_GET_USAGE_STATS,
                 Process.myUid(),
@@ -42,8 +44,7 @@ class UsageTrackerRepository(private val context: Context) {
     suspend fun loadDailyUsage(
         dayStartMillis: Long,
         dayEndMillis: Long,
-        inactivityThresholdMinutes: Int,
-        autoDetectEnabled: Boolean,
+        settings: SleepSettings,
         confirmedSleeps: List<SleepSessionEntity>,
         dismissedSuggestions: List<DismissedSuggestionEntity>,
         nowMillis: Long = System.currentTimeMillis()
@@ -81,9 +82,9 @@ class UsageTrackerRepository(private val context: Context) {
                 totalScreenOnMillis = 0L
             )
 
-        // Look back 12 hours before midnight so overnight sleep starting the previous evening
-        // (e.g., 23:15 -> 07:10) is captured as a continuous idle interval.
-        val lookbackStart = dayStartMillis - 12L * 3_600_000L
+        // Look back 14 hours before midnight so overnight sleep starting the previous evening
+        // (even early bedtimes like 21:00) plus alarms/snoozes are captured continuously.
+        val lookbackStart = dayStartMillis - 14L * 3_600_000L
         val usageEvents = usageStatsManager.queryEvents(lookbackStart, effectiveEnd)
 
         val rawEvents = mutableListOf<RawUsageEvent>()
@@ -127,7 +128,8 @@ class UsageTrackerRepository(private val context: Context) {
                 block.copy(
                     startMillis = s,
                     endMillis = e,
-                    isHighIntensity = durationMin >= 25L
+                    isHighIntensity = durationMin >= 25L,
+                    isBriefCheck = durationMin <= settings.briefWakeGraceMinutes.toLong()
                 )
             } else {
                 null
@@ -164,17 +166,22 @@ class UsageTrackerRepository(private val context: Context) {
                 appName = info.first,
                 startMillis = raw.start,
                 endMillis = raw.end,
-                appIcon = info.second
+                appIcon = info.second,
+                isAlarmApp = isAlarmOrClockPackage(raw.packageName)
             )
         }
 
-        val suggestions = if (autoDetectEnabled) {
-            detectSleepSuggestions(
-                mergedScreenBlocks = parsed.screenBlocks,
+        val suggestions = if (settings.autoDetectEnabled) {
+            detectSmartSleepSuggestions(
+                screenBlocks = parsed.screenBlocks,
                 earliestEventMillis = rawEvents.first().timestamp,
                 dayStartMillis = dayStartMillis,
                 dayEndMillis = effectiveEnd,
-                thresholdMinutes = inactivityThresholdMinutes,
+                thresholdMinutes = settings.inactivityThresholdMinutes,
+                sleepOnsetLatencyMinutes = settings.sleepOnsetLatencyMinutes,
+                briefWakeGraceMinutes = settings.briefWakeGraceMinutes,
+                wakeBeforePickupMinutes = settings.wakeBeforePickupMinutes,
+                ignoreAlarmAppsEnabled = settings.ignoreAlarmAppsEnabled,
                 confirmedSleeps = confirmedSleeps,
                 dismissedSuggestions = dismissedSuggestions
             )
@@ -206,6 +213,8 @@ class UsageTrackerRepository(private val context: Context) {
         var screenOnStart = windowStart
         var currentForegroundPkg: String? = null
         var foregroundAppStart = windowStart
+        val activeScreenPackages = mutableSetOf<String>()
+        var lastPkgInScreen: String? = null
 
         fun closeApp(atMillis: Long) {
             val pkg = currentForegroundPkg ?: return
@@ -226,11 +235,23 @@ class UsageTrackerRepository(private val context: Context) {
             currentForegroundPkg = null
         }
 
-        fun closeScreen(atMillis: Long, lastPkg: String?) {
+        fun closeScreen(atMillis: Long) {
             if (isScreenOn && atMillis > screenOnStart) {
-                rawScreenIntervals.add(MutableInterval(screenOnStart, atMillis, lastPkg))
+                val isAlarmOnly = activeScreenPackages.isNotEmpty() && activeScreenPackages.all {
+                    isAlarmOrClockPackage(it) || isSystemOrLauncherPackage(it)
+                } && activeScreenPackages.any { isAlarmOrClockPackage(it) }
+                rawScreenIntervals.add(
+                    MutableInterval(
+                        start = screenOnStart,
+                        end = atMillis,
+                        packageName = lastPkgInScreen,
+                        isAlarmInteraction = isAlarmOnly
+                    )
+                )
             }
             isScreenOn = false
+            activeScreenPackages.clear()
+            lastPkgInScreen = null
         }
 
         for (ev in events) {
@@ -240,22 +261,27 @@ class UsageTrackerRepository(private val context: Context) {
                     if (!isScreenOn) {
                         isScreenOn = true
                         screenOnStart = ts
+                        activeScreenPackages.clear()
                     }
                 }
                 EVENT_SCREEN_NON_INTERACTIVE, EVENT_KEYGUARD_SHOWN -> {
-                    val lastPkg = currentForegroundPkg
                     closeApp(ts)
-                    closeScreen(ts, lastPkg)
+                    closeScreen(ts)
                 }
                 EVENT_ACTIVITY_RESUMED -> {
                     if (!isScreenOn) {
                         isScreenOn = true
                         screenOnStart = ts
+                        activeScreenPackages.clear()
                     }
-                    if (ev.packageName != null && ev.packageName != currentForegroundPkg) {
-                        closeApp(ts)
-                        currentForegroundPkg = ev.packageName
-                        foregroundAppStart = ts
+                    ev.packageName?.let { pkg ->
+                        activeScreenPackages.add(pkg)
+                        lastPkgInScreen = pkg
+                        if (pkg != currentForegroundPkg) {
+                            closeApp(ts)
+                            currentForegroundPkg = pkg
+                            foregroundAppStart = ts
+                        }
                     }
                 }
                 EVENT_ACTIVITY_PAUSED -> {
@@ -270,23 +296,38 @@ class UsageTrackerRepository(private val context: Context) {
             closeApp(dayEndMillis)
         }
         if (isScreenOn) {
-            closeScreen(dayEndMillis, currentForegroundPkg)
+            closeScreen(dayEndMillis)
         }
 
-        // Merge tiny screen-off gaps (< 3 minutes) so brief glances don't fragment active blocks
+        // Merge tiny screen-off gaps (< 90 seconds) where user barely locked/unlocked phone
         val merged = mutableListOf<UsageTimelineBlock>()
         for (interval in rawScreenIntervals.sortedBy { it.start }) {
             if (merged.isEmpty()) {
-                merged.add(UsageTimelineBlock(interval.start, interval.end, interval.packageName))
+                merged.add(
+                    UsageTimelineBlock(
+                        startMillis = interval.start,
+                        endMillis = interval.end,
+                        packageName = interval.packageName,
+                        isAlarmInteraction = interval.isAlarmInteraction
+                    )
+                )
             } else {
                 val prev = merged.last()
-                if (interval.start - prev.endMillis <= 180_000L) {
+                if (interval.start - prev.endMillis <= 90_000L) {
                     merged[merged.lastIndex] = prev.copy(
                         endMillis = max(prev.endMillis, interval.end),
-                        packageName = interval.packageName ?: prev.packageName
+                        packageName = interval.packageName ?: prev.packageName,
+                        isAlarmInteraction = prev.isAlarmInteraction || interval.isAlarmInteraction
                     )
                 } else {
-                    merged.add(UsageTimelineBlock(interval.start, interval.end, interval.packageName))
+                    merged.add(
+                        UsageTimelineBlock(
+                            startMillis = interval.start,
+                            endMillis = interval.end,
+                            packageName = interval.packageName,
+                            isAlarmInteraction = interval.isAlarmInteraction
+                        )
+                    )
                 }
             }
         }
@@ -296,70 +337,6 @@ class UsageTrackerRepository(private val context: Context) {
             appDurationsMillis = appDurations,
             appSessions = rawAppSessions
         )
-    }
-
-    private fun detectSleepSuggestions(
-        mergedScreenBlocks: List<UsageTimelineBlock>,
-        earliestEventMillis: Long,
-        dayStartMillis: Long,
-        dayEndMillis: Long,
-        thresholdMinutes: Int,
-        confirmedSleeps: List<SleepSessionEntity>,
-        dismissedSuggestions: List<DismissedSuggestionEntity>
-    ): List<DetectedSleepSuggestion> {
-        val thresholdMillis = thresholdMinutes.coerceAtLeast(15) * 60_000L
-        val candidates = mutableListOf<Pair<Long, Long>>()
-
-        val scanStart = min(earliestEventMillis, dayStartMillis)
-        var cursor = scanStart
-
-        for (block in mergedScreenBlocks) {
-            if (block.startMillis > cursor) {
-                candidates.add(cursor to block.startMillis)
-            }
-            cursor = max(cursor, block.endMillis)
-        }
-        if (dayEndMillis > cursor) {
-            candidates.add(cursor to dayEndMillis)
-        }
-
-        val dismissedSignatures = dismissedSuggestions.map { it.signature }.toSet()
-        val timeZone = TimeZone.getDefault()
-
-        return candidates.mapNotNull { (gapStart, gapEnd) ->
-            val duration = gapEnd - gapStart
-            if (duration < thresholdMillis) return@mapNotNull null
-
-            val belongsToDay = (gapEnd in (dayStartMillis + 1)..dayEndMillis) ||
-                (gapStart in dayStartMillis until dayEndMillis && (gapEnd - gapStart) >= thresholdMillis)
-            if (!belongsToDay) return@mapNotNull null
-
-            val overlapsConfirmed = confirmedSleeps.any { confirmed ->
-                val overlapStart = max(gapStart, confirmed.startMillis)
-                val overlapEnd = min(gapEnd, confirmed.endMillis)
-                val overlap = overlapEnd - overlapStart
-                overlap > 20 * 60_000L || (duration > 0 && overlap.toDouble() / duration > 0.30)
-            }
-            if (overlapsConfirmed) return@mapNotNull null
-
-            val sig = buildSignature(gapStart, gapEnd)
-            if (sig in dismissedSignatures) return@mapNotNull null
-
-            val (startHour, _) = JalaliCalendar.getHourAndMinute(gapStart, timeZone)
-            val durationMins = duration / 60_000L
-            val suggestedType = if (durationMins >= 180L || startHour >= 20 || startHour <= 5) {
-                SleepType.NIGHT_SLEEP
-            } else {
-                SleepType.NAP
-            }
-
-            DetectedSleepSuggestion(
-                signature = sig,
-                startMillis = gapStart,
-                endMillis = gapEnd,
-                suggestedType = suggestedType
-            )
-        }
     }
 
     private fun resolveAppMetadata(packageName: String): Pair<String, Drawable?> {
@@ -389,7 +366,8 @@ class UsageTrackerRepository(private val context: Context) {
     private data class MutableInterval(
         val start: Long,
         val end: Long,
-        val packageName: String?
+        val packageName: String?,
+        val isAlarmInteraction: Boolean
     )
 
     private data class RawAppSession(
@@ -412,10 +390,232 @@ class UsageTrackerRepository(private val context: Context) {
         private const val EVENT_KEYGUARD_SHOWN = 17
         private const val EVENT_KEYGUARD_HIDDEN = 18
 
+        fun isAlarmOrClockPackage(packageName: String?): Boolean {
+            if (packageName.isNullOrBlank()) return false
+            val lower = packageName.lowercase()
+            return lower.contains("deskclock") ||
+                lower.contains("clockpackage") ||
+                lower.contains("alarmclock") ||
+                lower.contains(".alarm") ||
+                lower.contains(".clock") ||
+                lower.contains("worldclock") ||
+                lower.contains("sleepasandroid") ||
+                lower.contains("urbandroid")
+        }
+
+        fun isSystemOrLauncherPackage(packageName: String?): Boolean {
+            if (packageName.isNullOrBlank()) return false
+            val lower = packageName.lowercase()
+            return lower.contains("systemui") ||
+                lower.contains("launcher") ||
+                lower.contains("miui.home") ||
+                lower.contains("trebuchet") ||
+                lower.contains("incallui") ||
+                lower.contains("keyguard")
+        }
+
         fun buildSignature(startMillis: Long, endMillis: Long): String {
             val sMin = startMillis / 60_000L
             val eMin = endMillis / 60_000L
             return "${sMin}_${eMin}"
+        }
+
+        /**
+         * Smart sleep gap detection that accounts for:
+         * - Brief phone checks (<= briefWakeGraceMinutes)
+         * - Dismissing / snoozing multiple alarms and going back to sleep (minutes or hours)
+         * - Sleep onset latency after putting phone down (sleepOnsetLatencyMinutes)
+         * - Distinguishing alarm wake-ups from manual wake-before-pickup offsets
+         */
+        fun detectSmartSleepSuggestions(
+            screenBlocks: List<UsageTimelineBlock>,
+            earliestEventMillis: Long,
+            dayStartMillis: Long,
+            dayEndMillis: Long,
+            thresholdMinutes: Int,
+            sleepOnsetLatencyMinutes: Int,
+            briefWakeGraceMinutes: Int,
+            wakeBeforePickupMinutes: Int,
+            ignoreAlarmAppsEnabled: Boolean,
+            confirmedSleeps: List<SleepSessionEntity>,
+            dismissedSuggestions: List<DismissedSuggestionEntity>,
+            timeZone: TimeZone = TimeZone.getDefault()
+        ): List<DetectedSleepSuggestion> {
+            val sortedBlocks = screenBlocks.sortedBy { it.startMillis }
+            val graceMillis = briefWakeGraceMinutes.coerceIn(1, 15) * 60_000L
+            val alarmGraceMillis = max(graceMillis, 8 * 60_000L)
+            val thresholdMillis = thresholdMinutes.coerceAtLeast(15) * 60_000L
+
+            data class RestSpan(
+                val rawStart: Long,
+                val rawEnd: Long,
+                val interruptions: List<SleepInterruptionMarker>,
+                val endedByAlarm: Boolean
+            )
+
+            fun isDismissableInterruption(block: UsageTimelineBlock): Boolean {
+                val isAlarm = block.isAlarmInteraction || isAlarmOrClockPackage(block.packageName)
+                if (ignoreAlarmAppsEnabled && isAlarm && block.durationMillis <= alarmGraceMillis) {
+                    return true
+                }
+                return block.durationMillis <= graceMillis
+            }
+
+            // Build merged rest spans across brief checks and snoozed/dismissed alarms
+            val rawSpans = mutableListOf<RestSpan>()
+            val scanStart = min(earliestEventMillis, dayStartMillis)
+            var cursor = scanStart
+            var activeStart: Long? = null
+            var lastRestEnd = scanStart
+            val currentInterruptions = mutableListOf<SleepInterruptionMarker>()
+            var lastEndedByAlarm = false
+
+            fun flushSpan() {
+                val s = activeStart ?: return
+                if (lastRestEnd > s) {
+                    rawSpans.add(
+                        RestSpan(
+                            rawStart = s,
+                            rawEnd = lastRestEnd,
+                            interruptions = currentInterruptions.toList(),
+                            endedByAlarm = lastEndedByAlarm
+                        )
+                    )
+                }
+                activeStart = null
+                currentInterruptions.clear()
+                lastEndedByAlarm = false
+            }
+
+            val minGapToBridgeMillis = 8 * 60_000L // Sleep resumes for >= 8 min after snooze/glance
+
+            for (i in sortedBlocks.indices) {
+                val block = sortedBlocks[i]
+                if (block.startMillis > cursor) {
+                    val gapDur = block.startMillis - cursor
+                    if (activeStart == null) {
+                        if (gapDur >= minGapToBridgeMillis) {
+                            activeStart = cursor
+                            lastRestEnd = block.startMillis
+                        }
+                    } else {
+                        // Continuing an already-started sleep span after a brief interruption
+                        lastRestEnd = block.startMillis
+                    }
+                }
+
+                // Decide whether this screen block interrupts sleep or permanently ends it
+                val nextStart = sortedBlocks.getOrNull(i + 1)?.startMillis ?: dayEndMillis
+                val restAfterBlock = (nextStart - block.endMillis).coerceAtLeast(0L)
+                val blockIsAlarm = block.isAlarmInteraction || isAlarmOrClockPackage(block.packageName)
+
+                if (activeStart != null && isDismissableInterruption(block) && restAfterBlock >= minGapToBridgeMillis) {
+                    // User snoozed an alarm, dismissed an alarm and went back to sleep, or briefly checked phone
+                    currentInterruptions.add(
+                        SleepInterruptionMarker(
+                            timeMillis = block.startMillis,
+                            durationSeconds = (block.durationMillis / 1000L).coerceAtLeast(1L),
+                            isAlarm = blockIsAlarm
+                        )
+                    )
+                } else {
+                    if (activeStart != null) {
+                        lastEndedByAlarm = blockIsAlarm
+                        flushSpan()
+                    }
+                }
+                cursor = max(cursor, block.endMillis)
+            }
+
+            if (dayEndMillis > cursor) {
+                if (activeStart == null) {
+                    activeStart = cursor
+                    lastRestEnd = dayEndMillis
+                } else {
+                    lastRestEnd = dayEndMillis
+                }
+            }
+            flushSpan()
+
+            val dismissedSignatures = dismissedSuggestions.map { it.signature }.toSet()
+
+            return rawSpans.mapNotNull { span ->
+                val rawDuration = span.rawEnd - span.rawStart
+                if (rawDuration < thresholdMillis) return@mapNotNull null
+
+                val belongsToDay = (span.rawEnd in (dayStartMillis + 1)..dayEndMillis) ||
+                    (span.rawStart in dayStartMillis until dayEndMillis && rawDuration >= thresholdMillis)
+                if (!belongsToDay) return@mapNotNull null
+
+                // Apply smart sleep-onset latency (putting phone down != instantly asleep)
+                val rawDurationMins = rawDuration / 60_000L
+                val maxLatencyAllowed = (rawDurationMins * 0.25).toInt().coerceAtLeast(0)
+                val appliedLatencyMins = if (rawDurationMins >= 45L) {
+                    sleepOnsetLatencyMinutes.coerceIn(0, maxLatencyAllowed)
+                } else {
+                    0
+                }
+
+                // If woken by an alarm, use exact alarm time; otherwise apply user's wake-before-pickup offset
+                val appliedWakeBufferMins = if (span.endedByAlarm) {
+                    0
+                } else {
+                    wakeBeforePickupMinutes.coerceIn(0, (rawDurationMins * 0.15).toInt().coerceAtLeast(0))
+                }
+
+                val adjustedStart = span.rawStart + appliedLatencyMins * 60_000L
+                val adjustedEnd = span.rawEnd - appliedWakeBufferMins * 60_000L
+                if (adjustedEnd - adjustedStart < 20 * 60_000L) return@mapNotNull null
+
+                val overlapsConfirmed = confirmedSleeps.any { confirmed ->
+                    val overlapStart = max(adjustedStart, confirmed.startMillis)
+                    val overlapEnd = min(adjustedEnd, confirmed.endMillis)
+                    val overlap = overlapEnd - overlapStart
+                    val dur = adjustedEnd - adjustedStart
+                    overlap > 20 * 60_000L || (dur > 0 && overlap.toDouble() / dur > 0.30)
+                }
+                if (overlapsConfirmed) return@mapNotNull null
+
+                val sig = buildSignature(span.rawStart, span.rawEnd)
+                if (sig in dismissedSignatures) return@mapNotNull null
+
+                val alarmCount = span.interruptions.count { it.isAlarm }
+                val briefCount = span.interruptions.count { !it.isAlarm }
+
+                val (startHour, _) = JalaliCalendar.getHourAndMinute(adjustedStart, timeZone)
+                val adjDurationMins = (adjustedEnd - adjustedStart) / 60_000L
+                val suggestedType = if (adjDurationMins >= 180L || startHour >= 20 || startHour <= 5) {
+                    SleepType.NIGHT_SLEEP
+                } else {
+                    SleepType.NAP
+                }
+
+                val wakeReason = when {
+                    span.endedByAlarm && alarmCount > 0 -> "بیداری با آلارم (پس از ${JalaliCalendar.formatIntFa(alarmCount)} بار قطع/تعویق)"
+                    span.endedByAlarm -> "بیداری با آلارم گوشی"
+                    alarmCount > 0 && briefCount > 0 -> "بیداری فعال (با ${JalaliCalendar.formatIntFa(alarmCount)} آلارم و ${JalaliCalendar.formatIntFa(briefCount)} چک کوتاه)"
+                    alarmCount > 0 -> "بیداری پس از ${JalaliCalendar.formatIntFa(alarmCount)} بار قطع آلارم"
+                    briefCount > 0 -> "بیداری فعال (با ${JalaliCalendar.formatIntFa(briefCount)} چک کوتاه نادیده‌گرفته‌شده)"
+                    appliedWakeBufferMins > 0 -> "شروع استفاده از گوشی (${JalaliCalendar.formatIntFa(appliedWakeBufferMins)} دقیقه قبل لحاظ شد)"
+                    else -> "شروع استفاده فعال از گوشی"
+                }
+
+                DetectedSleepSuggestion(
+                    signature = sig,
+                    startMillis = adjustedStart,
+                    endMillis = adjustedEnd,
+                    rawStartMillis = span.rawStart,
+                    rawEndMillis = span.rawEnd,
+                    suggestedType = suggestedType,
+                    sleepLatencyAppliedMinutes = appliedLatencyMins,
+                    wakeBufferAppliedMinutes = appliedWakeBufferMins,
+                    briefWakeCount = briefCount,
+                    alarmDismissCount = alarmCount,
+                    endedByAlarm = span.endedByAlarm,
+                    wakeReasonFa = wakeReason,
+                    interruptions = span.interruptions
+                )
+            }
         }
 
         /**
@@ -433,7 +633,6 @@ class UsageTrackerRepository(private val context: Context) {
         ): List<HourlyTimelineGroup> {
             val groupedAppItems = mutableListOf<VerticalTimelineItem>()
 
-            // Collapse bursts of 2+ consecutive short (< 20s) app sessions within 60s into QuickLooksGroup
             val quickBuffer = mutableListOf<AppUsageSession>()
             fun flushQuickBuffer() {
                 if (quickBuffer.isEmpty()) return
@@ -487,7 +686,6 @@ class UsageTrackerRepository(private val context: Context) {
                 }
             }
 
-            // Bucket by hour of day (0..23) in chronological order 00:00 -> 23:59
             val byHour = sortedMapOf<Int, MutableList<VerticalTimelineItem>>()
             for (item in allItems.sortedBy { it.startMillis }) {
                 val hour = JalaliCalendar.getHourOfDay(item.startMillis, timeZone).coerceIn(0, 23)
